@@ -1,0 +1,16 @@
+# Integration configuration.
+[integration]
+  marshaler="protobuf"
+
+  [integration.mqtt]
+    event_topic_template="eu868/gateway/{{ .GatewayID }}/event/{{ .EventType }}"
+    command_topic_template="eu868/gateway/{{ .GatewayID }}/command/#"
+
+# Backend configuration.
+[backend]
+  type="mqtt"
+
+  [backend.mqtt]
+    server="tcp://emqx:1883"
+    username=""
+    password=""

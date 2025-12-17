@@ -1,0 +1,41 @@
+# Logging.
+[logging]
+  level="info"
+
+# PostgreSQL configuration.
+[postgresql]
+  dsn="postgresql://chirpstack:chirpstack@chirpstack-postgres/chirpstack?sslmode=disable"
+
+# Redis configuration.
+[redis]
+  url="redis://chirpstack-redis/"
+
+# Network Server configuration.
+[network]
+  net_id="000000"
+
+  # API interface configuration.
+  [network.api]
+    bind="0.0.0.0:8080"
+
+  # Gateway Backend configuration.
+  [network.gateway.backend]
+    type="mqtt"
+
+    [network.gateway.backend.mqtt]
+      server="tcp://emqx:1883"
+      username=""
+      password=""
+
+# API interface configuration.
+[api]
+  bind="0.0.0.0:8080"
+  secret="you-must-replace-this"
+
+# Integration configuration.
+[integration]
+  enabled=["mqtt"]
+
+  [integration.mqtt]
+    server="tcp://emqx:1883"
+    json=true

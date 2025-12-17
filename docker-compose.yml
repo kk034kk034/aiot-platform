@@ -1,0 +1,326 @@
+version: '3.8'
+
+services:
+  # -------------------------------------------------------------------------
+  # 1. Ingestion Layer: EMQX (MQTT Broker)
+  # -------------------------------------------------------------------------
+  emqx:
+    image: emqx/emqx:5.3.0
+    container_name: aiot-emqx
+    ports:
+      - "1883:1883"   # MQTT TCP
+      - "8083:8083"   # MQTT WebSocket
+      - "8084:8084"   # MQTT SSL
+      - "8883:8883"   # MQTT SSL
+      - "18083:18083" # Dashboard
+    environment:
+      EMQX_ALLOW_ANONYMOUS: "true" # For dev convenience
+      EMQX_DASHBOARD__DEFAULT_USER__PASSWORD: "public"
+    networks:
+      - aiot-net
+    restart: always
+
+  # -------------------------------------------------------------------------
+  # 2. Streaming Layer: Redpanda (Kafka Compatible)
+  # -------------------------------------------------------------------------
+  redpanda:
+    image: redpandadata/redpanda:v23.2.14
+    container_name: aiot-redpanda
+    command:
+      - redpanda
+      - start
+      - --smp 1
+      - --memory 1G
+      - --reserve-memory 0M
+      - --overprovisioned
+      - --node-id 0
+      - --check=false
+      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:19092
+      - --pandaproxy-addr internal://0.0.0.0:8082,external://0.0.0.0:18082
+      - --advertise-pandaproxy-addr internal://redpanda:8082,external://localhost:18082
+      - --schema-registry-addr internal://0.0.0.0:8081,external://0.0.0.0:18081
+    ports:
+      - "18081:18081"
+      - "18082:18082"
+      - "19092:19092"
+      - "9644:9644"
+    networks:
+      - aiot-net
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+
+  redpanda-console:
+    image: redpandadata/console:v2.3.1
+    container_name: aiot-redpanda-console
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_BROKERS: "redpanda:9092"
+    depends_on:
+      - redpanda
+    networks:
+      - aiot-net
+
+  # -------------------------------------------------------------------------
+  # 3. Storage Layer: Databases
+  # -------------------------------------------------------------------------
+  # PostgreSQL (Metadata)
+  postgres:
+    image: postgres:15-alpine
+    container_name: aiot-postgres
+    environment:
+      POSTGRES_USER: aiot_user
+      POSTGRES_PASSWORD: aiot_password
+      POSTGRES_DB: aiot_metadata
+    ports:
+      - "5432:5432"
+    networks:
+      - aiot-net
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    restart: always
+
+  # TimescaleDB (Time-Series)
+  timescaledb:
+    image: timescale/timescaledb:latest-pg15
+    container_name: aiot-timescaledb
+    environment:
+      POSTGRES_USER: aiot_user
+      POSTGRES_PASSWORD: aiot_password
+      POSTGRES_DB: aiot_telemetry
+    ports:
+      - "5433:5432" # Mapped to 5433 to avoid conflict
+    networks:
+      - aiot-net
+    volumes:
+      - timescaledb-data:/var/lib/postgresql/data
+    restart: always
+
+  # Redis (Cache)
+  redis:
+    image: redis:7.2-alpine
+    container_name: aiot-redis
+    ports:
+      - "6379:6379"
+    networks:
+      - aiot-net
+    volumes:
+      - redis-data:/data
+    restart: always
+
+  # MinIO (Object Storage)
+  minio:
+    image: minio/minio:latest
+    container_name: aiot-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: aiot_admin
+      MINIO_ROOT_PASSWORD: aiot_password
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    networks:
+      - aiot-net
+    volumes:
+      - minio-data:/data
+    restart: always
+
+  # -------------------------------------------------------------------------
+  # 4. Observability Layer: Logging & Monitoring
+  # -------------------------------------------------------------------------
+  loki:
+    image: grafana/loki:2.9.2
+    container_name: aiot-loki
+    ports:
+      - "3100:3100"
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - ./config/loki-config.yaml:/etc/loki/local-config.yaml
+    networks:
+      - aiot-net
+
+  promtail:
+    image: grafana/promtail:2.9.2
+    container_name: aiot-promtail
+    volumes:
+      - /var/log:/var/log
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./config/promtail-config.yaml:/etc/promtail/config.yaml
+    command: -config.file=/etc/promtail/config.yaml
+    networks:
+      - aiot-net
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: aiot-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    networks:
+      - aiot-net
+    depends_on:
+      - loki
+      - timescaledb
+    volumes:
+      - grafana-data:/var/lib/grafana
+
+  # -------------------------------------------------------------------------
+  # 5. LoRaWAN Layer: ChirpStack
+  # -------------------------------------------------------------------------
+  chirpstack-postgres:
+    image: postgres:14-alpine
+    container_name: aiot-chirpstack-postgres
+    environment:
+      POSTGRES_USER: chirpstack
+      POSTGRES_PASSWORD: chirpstack
+      POSTGRES_DB: chirpstack
+    volumes:
+      - chirpstack-postgres-data:/var/lib/postgresql/data
+    networks:
+      - aiot-net
+    restart: always
+
+  chirpstack-redis:
+    image: redis:7-alpine
+    container_name: aiot-chirpstack-redis
+    volumes:
+      - chirpstack-redis-data:/data
+    networks:
+      - aiot-net
+    restart: always
+
+  chirpstack:
+    image: chirpstack/chirpstack:4
+    container_name: aiot-chirpstack
+    command: -c /etc/chirpstack
+    restart: unless-stopped
+    volumes:
+      - ./config/chirpstack:/etc/chirpstack
+    depends_on:
+      - chirpstack-postgres
+      - chirpstack-redis
+      - emqx
+    environment:
+      - MQTT_BROKER_HOST=emqx
+      - REDIS_HOST=chirpstack-redis
+      - POSTGRESQL_HOST=chirpstack-postgres
+    ports:
+      - "8080:8080"
+    networks:
+      - aiot-net
+
+  chirpstack-gateway-bridge:
+    image: chirpstack/chirpstack-gateway-bridge:4
+    container_name: aiot-chirpstack-gateway-bridge
+    restart: unless-stopped
+    ports:
+      - "1700:1700/udp"
+    volumes:
+      - ./config/chirpstack:/etc/chirpstack-gateway-bridge
+    depends_on:
+      - emqx
+    networks:
+      - aiot-net
+
+  # -------------------------------------------------------------------------
+  # 6. Microservices
+  # -------------------------------------------------------------------------
+  bridge-service:
+    build: ./services/bridge
+    container_name: aiot-bridge
+    environment:
+      MQTT_BROKER: emqx
+      MQTT_PORT: 1883
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      KAFKA_TOPIC: iot-sensor-data
+    depends_on:
+      - emqx
+      - redpanda
+    networks:
+      - aiot-net
+    restart: always
+
+  ingestion-service:
+    build: ./services/ingestion
+    container_name: aiot-ingestion
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      KAFKA_TOPIC: iot-sensor-data
+      PG_HOST: timescaledb
+      PG_PORT: 5432
+      PG_DB: aiot_telemetry
+      PG_USER: aiot_user
+      PG_PASSWORD: aiot_password
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+    depends_on:
+      - redpanda
+      - timescaledb
+      - redis
+    networks:
+      - aiot-net
+    restart: always
+
+  core-service:
+    build: ./services/core
+    container_name: aiot-core
+    environment:
+      PG_HOST: postgres
+      PG_PORT: 5432
+      PG_DB: aiot_metadata
+      PG_USER: aiot_user
+      PG_PASSWORD: aiot_password
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ROOT_USER: aiot_admin
+      MINIO_ROOT_PASSWORD: aiot_password
+    ports:
+      - "8000:8000"
+    depends_on:
+      - postgres
+      - minio
+    networks:
+      - aiot-net
+    restart: always
+
+  ai-service:
+    build: ./services/ai_analytics
+    container_name: aiot-ai
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      KAFKA_TOPIC: iot-sensor-data
+      PG_HOST: postgres
+      PG_PORT: 5432
+      PG_DB: aiot_metadata
+      PG_USER: aiot_user
+      PG_PASSWORD: aiot_password
+    depends_on:
+      - redpanda
+      - postgres
+    networks:
+      - aiot-net
+    restart: always
+
+  frontend:
+    build: ./frontend
+    container_name: aiot-frontend
+    ports:
+      - "3001:80" # Map host 3001 to container 80 (Nginx)
+    networks:
+      - aiot-net
+    restart: always
+
+networks:
+  aiot-net:
+    driver: bridge
+
+volumes:
+  redpanda-data:
+  postgres-data:
+  timescaledb-data:
+  redis-data:
+  minio-data:
+  grafana-data:
+  chirpstack-postgres-data:
+  chirpstack-redis-data:
